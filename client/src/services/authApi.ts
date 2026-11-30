@@ -3,6 +3,7 @@
  * @file Typed authentication API services.
  * Owner: Rutva · Task: S2-RUT-1 · Issue: #180
  * Change password: Nisarg · Task: S2-NIS-18 · Issue: #315
+ * Session renewal on 401: Nisarg · Task: S2-NIS-30 · Issue: #356
  *
  * Uses HttpOnly session cookies and generated OpenAPI contracts.
  * Credentials and authentication tokens are never persisted in browser storage.
@@ -16,6 +17,7 @@ import type {
   UserRegisterRequest,
 } from "../types";
 import { csrfHeaders } from "./csrf";
+import { fetchWithSession, type SessionRequestInit } from "./session";
 
 /** Structured error returned by an authentication API request. */
 export class AuthApiError extends Error {
@@ -67,22 +69,32 @@ function isErrorResponse(value: unknown): value is ErrorResponse {
  * Send an authentication request and return its typed JSON response.
  *
  * @param path - Relative API path.
- * @param init - Fetch configuration.
+ * @param init - Fetch configuration, or a function that builds it per attempt.
+ * @param renew - Whether a 401 should renew the login and retry once. Only for
+ * routes that need an existing login; never for login, register or logout,
+ * where 401 means wrong credentials or no session (S2-NIS-30, #356).
  * @returns Parsed response matching the generated OpenAPI type.
  * @throws AuthApiError when the server returns an unsuccessful status.
  */
 async function requestJson<T>(
   path: string,
-  init: RequestInit = {},
+  init: SessionRequestInit = {},
+  renew = false,
 ): Promise<T> {
-  const response = await fetch(new URL(path, window.location.origin), {
-    ...init,
-    credentials: "include",
-    headers: {
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-      ...init.headers,
-    },
-  });
+  const build = (): RequestInit => {
+    const options = typeof init === "function" ? init() : init;
+    return {
+      ...options,
+      credentials: "include",
+      headers: {
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...options.headers,
+      },
+    };
+  };
+  const response = renew
+    ? await fetchWithSession(path, build)
+    : await fetch(new URL(path, window.location.origin), build());
 
   if (!response.ok) {
     const payload: unknown = await response.json().catch(() => null);
@@ -143,11 +155,12 @@ export function logoutUser(): Promise<LogoutResponse> {
 
 /**
  * Retrieve the currently authenticated user using the session cookie.
+ * An expired access cookie is renewed with the refresh cookie first.
  *
  * @returns Current user account.
  */
 export function getCurrentUser(): Promise<UserRead> {
-  return requestJson<UserRead>("/api/v1/auth/me");
+  return requestJson<UserRead>("/api/v1/auth/me", {}, true);
 }
 
 /** Payload for changing the logged-in user's password. */
@@ -166,9 +179,14 @@ export type ChangePasswordRequest = {
  * @throws AuthApiError: 422 for a wrong current or invalid new password, 401 when logged out.
  */
 export function changePassword(request: ChangePasswordRequest): Promise<void> {
-  return requestJson<void>("/api/v1/auth/change-password", {
-    method: "POST",
-    body: JSON.stringify(request),
-    headers: csrfHeaders(),
-  });
+  // Built per attempt so a retry after renewal sends the new CSRF token.
+  return requestJson<void>(
+    "/api/v1/auth/change-password",
+    () => ({
+      method: "POST",
+      body: JSON.stringify(request),
+      headers: csrfHeaders(),
+    }),
+    true,
+  );
 }

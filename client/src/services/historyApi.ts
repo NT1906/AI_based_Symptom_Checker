@@ -2,11 +2,13 @@
  * @file Typed API services for retrieving assessment history.
  * Owner: Rutva - Task: S2-RUT-2 - Issue: #181
  * Saved results: Nisarg - Task: S2-NIS-16 - Issue: #313
+ * Session renewal on 401: Nisarg - Task: S2-NIS-30 - Issue: #356
  * Requirement: FR-02
  */
 
 import type { AssessmentRead, AssessmentResult, ErrorResponse, RiskLevel } from "../types";
 import { AssessmentApiError } from "./assessmentApi";
+import { fetchWithSession } from "./session";
 
 /** One history entry: assessment metadata plus its saved result's headline. */
 export type HistoryItem = AssessmentRead & {
@@ -51,14 +53,15 @@ function isErrorResponse(value: unknown): value is ErrorResponse {
 }
 
 /**
- * Send a request and return its typed JSON response.
+ * Send a request and return its typed JSON response. An expired login is
+ * renewed once and the request repeated (S2-NIS-30).
  *
  * @param path - Relative API path.
  * @returns Parsed JSON response.
  * @throws AssessmentApiError when the server returns an unsuccessful status.
  */
 async function requestJson<T>(path: string): Promise<T> {
-  const response = await fetch(new URL(path, window.location.origin));
+  const response = await fetchWithSession(path);
 
   if (!response.ok) {
     const payload: unknown = await response.json().catch(() => null);

@@ -2,6 +2,7 @@
 /**
  * @file Authentication API service tests.
  * Owner: Rutva · Task: S2-RUT-1 · Issue: #180
+ * Session renewal cases: Nisarg · Task: S2-NIS-30 · Issue: #356
  */
 
 import { http, HttpResponse } from "msw";
@@ -14,6 +15,13 @@ import {
   registerUser,
 } from "./authApi";
 import { server } from "../test/server";
+
+/** A 401 body as the server sends it. */
+const unauthorized = () =>
+  HttpResponse.json(
+    { code: "UNAUTHORIZED", message: "Authentication is required.", requestId: "request-401" },
+    { status: 401 },
+  );
 
 const user = {
   id: "user-123",
@@ -137,9 +145,39 @@ describe("authentication API services", () => {
           { status: 401 },
         ),
       ),
+      http.post("*/api/v1/auth/refresh", () => unauthorized()),
     );
 
     await expect(getCurrentUser()).rejects.toBeInstanceOf(AuthApiError);
+  });
+
+  it("renews an expired access cookie before returning the current user", async () => {
+    let renewed = false;
+    server.use(
+      http.get("*/api/v1/auth/me", () => (renewed ? HttpResponse.json(user) : unauthorized())),
+      http.post("*/api/v1/auth/refresh", () => {
+        renewed = true;
+        return HttpResponse.json(user);
+      }),
+    );
+
+    await expect(getCurrentUser()).resolves.toEqual(user);
+  });
+
+  it("does not try to renew the session when the login itself is refused", async () => {
+    let refreshCalls = 0;
+    server.use(
+      http.post("*/api/v1/auth/login", () => unauthorized()),
+      http.post("*/api/v1/auth/refresh", () => {
+        refreshCalls += 1;
+        return HttpResponse.json(user);
+      }),
+    );
+
+    await expect(
+      loginUser({ email: "rutva@example.com", password: "wrong-password" }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(refreshCalls).toBe(0);
   });
 
   it("handles network failures without exposing credentials", async () => {
