@@ -3,9 +3,12 @@
  * Owner: Nisarg (integration) · Task: S2-NIS-13 · Issue: #280 · Requirements: FR-01, FR-03, FR-06, FR-16, DR-01, DR-02
  * Restyle (design tokens, lucide icons, dark mode): Nisarg · S2-NIS-22 (#323)
  * Result opens scrolled to the top: Nisarg · S2-NIS-25 (#338)
+ * Login renewed before the assessment is created, history refreshed after,
+ * fresh consent for each new assessment: Nisarg · S2-NIS-30 (#356)
  *
  * Connects the existing components to the assessment API:
- * 1. create the assessment with the user's consent ID;
+ * 1. create the assessment with the user's consent ID (one consent record per
+ * assessment; a used one makes the consent step open again);
  * 2. chat until the server asks for confirmation (or the user asks to review);
  * 3. the user confirms or edits the symptoms in `SymptomConfirmationCard`;
  * 4. analyze, then show `ResultPage` with the server's result only.
@@ -15,10 +18,14 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 import { SymptomConfirmationCard } from "../components/assessment/SymptomConfirmationCard";
 import type { ConfirmedSymptom } from "../components/assessment/types";
 import { ChatContainer } from "../components/chat/ChatContainer";
+import { ConsentStep } from "../components/consent/ConsentStep";
 import { AppLayout } from "../components/layout/AppLayout";
+import { queryClient } from "../lib/queryClient";
 import {
   AssessmentApiError,
   analyzeAssessment,
@@ -34,11 +41,13 @@ import {
   toResultData,
   toSymptomUpdates,
 } from "../services/assessmentMapping";
+import { AuthApiError, getCurrentUser } from "../services/authApi";
 import { useAssessmentStore } from "../stores/assessmentStore";
+import { useAuthStore } from "../stores/authStore";
 import { ResultPage } from "./ResultPage";
 
 /** Where the user is in the flow. */
-type Phase = "starting" | "chatting" | "confirming" | "analyzing" | "result" | "expired";
+type Phase = "consent" | "starting" | "chatting" | "confirming" | "analyzing" | "result" | "expired";
 
 /** User-facing error texts. Server error messages are never shown verbatim. */
 export const ERROR_TEXT = {
@@ -50,6 +59,49 @@ export const ERROR_TEXT = {
   expired:
     "This assessment is no longer available, for example after a server restart. Please start a new one.",
 } as const;
+
+/**
+ * Consent records already used to create an assessment on this page. The
+ * database allows one assessment per consent record (`uq_assessments_consent_id`),
+ * so reusing one makes the server keep the assessment in memory only, and it
+ * never reaches History. Memory only, like the consent store itself.
+ */
+const usedConsentIds = new Set<string>();
+
+/** Forgets which consent records were used. Only for tests. */
+export function forgetUsedConsents(): void {
+  usedConsentIds.clear();
+}
+
+/** Shown when the login ended before a new assessment was created. */
+export const LOGGED_OUT_NOTICE =
+  "You've been logged out, so this assessment won't be saved to your history. Log in to save your next one.";
+
+/**
+ * Checks a logged-in user's login just before an assessment is created,
+ * renewing it if the 15-minute access cookie has run out. The server links the
+ * assessment to the account only at creation, so an expired cookie here would
+ * save it as a guest assessment that never shows in History.
+ */
+async function renewLoginBeforeStart(): Promise<void> {
+  if (useAuthStore.getState().status !== "authenticated") return;
+  try {
+    const user = await getCurrentUser();
+    useAuthStore.setState({ user });
+  } catch (err) {
+    // A network error leaves the state alone; the server decides at creation.
+    if (!(err instanceof AuthApiError && err.status === 401)) return;
+    useAuthStore.setState({ user: null, status: "unauthenticated", errorMessage: null });
+    toast.warning(LOGGED_OUT_NOTICE);
+  }
+}
+
+/** Marks cached history stale so a finished assessment shows up at once. */
+function refreshHistory(): void {
+  void queryClient.invalidateQueries({
+    predicate: (query) => String(query.queryKey[0]).startsWith("assessment-history"),
+  });
+}
 
 /** Props for the ChatAssessmentPage component. */
 export interface ChatAssessmentPageProps {
@@ -72,6 +124,7 @@ export function ChatAssessmentPage({
   const setAssessment = useAssessmentStore((s) => s.setAssessment);
   const setAssessmentState = useAssessmentStore((s) => s.setAssessmentState);
   const clearAssessment = useAssessmentStore((s) => s.clearAssessment);
+  const navigate = useNavigate();
 
   const [phase, setPhase] = useState<Phase>(assessmentId ? "chatting" : "starting");
   const [error, setError] = useState<string | null>(null);
@@ -96,11 +149,18 @@ export function ChatAssessmentPage({
 
   const start = useCallback(async () => {
     if (creating.current) return;
+    if (usedConsentIds.has(consentId)) {
+      // Each assessment needs its own consent record: ask again.
+      setPhase("consent");
+      return;
+    }
     creating.current = true;
     setPhase("starting");
     setError(null);
     try {
+      await renewLoginBeforeStart();
       const created = await createAssessment({ consentId });
+      usedConsentIds.add(consentId);
       setAssessment(created);
       setPhase("chatting");
     } catch (err) {
@@ -193,6 +253,7 @@ export function ChatAssessmentPage({
       setAssessmentState("COMPLETED");
       setResult(mapped);
       setPhase("result");
+      refreshHistory();
     } catch (err) {
       setSymptoms(confirmed);
       setPhase("confirming");
@@ -227,8 +288,14 @@ export function ChatAssessmentPage({
       title="Symptom assessment"
       subtitle="Describe your symptoms in your own words"
       onStartOver={startOver}
-      showStartOver={phase !== "starting"}
+      showStartOver={phase !== "starting" && phase !== "consent"}
     >
+      {phase === "consent" && (
+        <ConsentStep
+          onConsented={() => setPhase("starting")}
+          onDeclined={() => navigate("/")}
+        />
+      )}
       <div className="flex flex-col gap-6 pb-12">
         {phase === "expired" ? (
           <div role="alert" className="rounded-xl border border-warning/25 bg-warning/10 p-5 text-warning-strong">

@@ -2,6 +2,7 @@
 /**
  * @file Tests for assessment history API services.
  * Owner: Rutva - Task: S2-RUT-2 - Issue: #181
+ * Session renewal case: Nisarg - Task: S2-NIS-30 - Issue: #356
  * Requirement: FR-02
  */
 
@@ -128,5 +129,22 @@ describe("assessment history API services", () => {
     );
 
     await expect(getAssessmentHistory()).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it("renews an expired login and still returns the history", async () => {
+    let renewed = false;
+    server.use(
+      http.get("*/api/v1/history", () =>
+        renewed
+          ? HttpResponse.json({ items: [], nextOffset: null })
+          : HttpResponse.json({ code: "UNAUTHORIZED" }, { status: 401 }),
+      ),
+      http.post("*/api/v1/auth/refresh", () => {
+        renewed = true;
+        return HttpResponse.json({ id: "user-1", email: "a@example.com" });
+      }),
+    );
+
+    await expect(getAssessmentHistory()).resolves.toEqual({ items: [], nextOffset: null });
   });
 });
