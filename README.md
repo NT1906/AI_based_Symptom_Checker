@@ -1,5 +1,8 @@
 # AI-Based Symptom Checker (Group 14 · IT314 Software Engineering)
 
+**Drive ZIP:** [Download ZIP from Google Drive](https://drive.google.com/drive/folders/1sQN31q_Q_mTDUX1cdcQZeM52veN5u8RX?usp=sharing)
+**Demo Video:** [Watch on YouTube](https://www.youtube.com/watch?v=bSpJbamompE)
+
 A conversational, **informational** triage aid: users describe symptoms in plain language (optionally with a photo), confirm what the system understood, and get the 2–3 most likely conditions with a plain-language confidence level, a risk tier (self-care / consult a doctor / urgent), and a next step: self-care tips or a map search for the right kind of specialist.
 
 > ⚠️ This is not a medical diagnosis tool. It never diagnoses, prescribes or books appointments.
